@@ -1,52 +1,35 @@
-from fastapi import FastAPI
-from myClasses.film import Movie, Links, Ratings, Tags
-import csv
+from fastapi import Depends, FastAPI
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from myClasses.film import Links, Movie, Ratings, Tags
+
+engine = create_engine("sqlite:///database.db", echo=True)
+SessionLocal = sessionmaker(bind=engine)
 
 app = FastAPI()
 
 
-@app.get("/")
-def read_root():
-    return {"Hello": "World"}
+def get_db():
+    with SessionLocal() as session:
+        yield session
 
 
 @app.get("/movies")
-def read_movies():
-    return read_file("database\\movies.csv")
+def get_movies(db: Session = Depends(get_db)):
+    return db.scalars(select(Movie)).all()
 
 
 @app.get("/links")
-def read_links():
-    return read_file("database\\links.csv")
+def get_links(db: Session = Depends(get_db)):
+    return db.scalars(select(Links)).all()
 
 
 @app.get("/ratings")
-def read_ratings():
-    return read_file("database\\ratings.csv")
+def get_ratings(db: Session = Depends(get_db)):
+    return db.scalars(select(Ratings)).all()
 
 
 @app.get("/tags")
-def read_tags():
-    return read_file("database\\tags.csv")
-
-
-def read_file(file_path):
-    objects = []
-    with open(file_path, "r", encoding="utf-8") as file:
-        reader = csv.reader(file)
-        next(reader)
-        for row in reader:
-            if file_path.endswith("movies.csv"):
-                movie = Movie(row[0], row[1], row[2])
-                objects.append(movie.__dict__)
-            elif file_path.endswith("links.csv"):
-                link = Links(row[0], row[1], row[2])
-                objects.append(link.__dict__)
-            elif file_path.endswith("ratings.csv"):
-                rating = Ratings(row[0], row[1], row[2], row[3])
-                objects.append(rating.__dict__)
-            elif file_path.endswith("tags.csv"):
-                tag = Tags(row[0], row[1], row[2], row[3])
-                objects.append(tag.__dict__)
-
-    return objects
+def get_tags(db: Session = Depends(get_db)):
+    return db.scalars(select(Tags)).all()
