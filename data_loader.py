@@ -2,7 +2,7 @@ import csv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from myClasses.film import Base, Movie, Links, Ratings, Tags
+from myClasses.film import Movie, Links, Ratings, Tags
 
 engine = create_engine("sqlite:///database.db", echo=False)
 
