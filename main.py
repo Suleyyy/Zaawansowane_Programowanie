@@ -1,5 +1,6 @@
-from fastapi import Depends, FastAPI, Query
+from fastapi import Depends, FastAPI, Query, HTTPException
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from typing import Annotated
 
@@ -12,36 +13,38 @@ SessionLocal = sessionmaker(bind=engine)
 
 app = FastAPI()
 
+
 class MovieSchema(BaseModel):
-    model_config=ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True)
 
     movieId: int | None = None
     title: str
     genres: str
 
+
 class LinksSchema(BaseModel):
-    model_config=ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True)
 
-    movieId: int | None = None
-    imdbId: str
-    tmdbId: str
+    movieId: int
+    imdbId: int
+    tmdbId: int
 
 
-class Ratings(BaseModel):
-    model_config=ConfigDict(from_attributes=True)
+class RatingsSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
-    userId: int | None = None
-    movieId: int | None = None
+    userId: int
+    movieId: int
     rating: float
     timestamp: int
 
 
-class Tags(BaseModel):
-    model_config=ConfigDict(from_attributes=True)
+class TagsSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
-    userId: int | None = None
-    movieId: int | None = None
-    tag: str 
+    userId: int
+    movieId: int
+    tag: str
     timestamp: int
 
 
@@ -70,11 +73,18 @@ def get_tags(db: Session = Depends(get_db)):
     return db.scalars(select(Tags)).all()
 
 
-@app.post("/movies", response_model=MovieSchema)
+@app.post("/movies")
 def create_movie(movie: Annotated[MovieSchema, Query()], db: Session = Depends(get_db)):
-    db_movie = Movie(title=movie.title, genres=movie.genres)
+    db_movie = Movie(movieId=movie.movieId, title=movie.title, genres=movie.genres)
     db.add(db_movie)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Movie with movieId={movie.movieId} already exists",
+        ) from exc
     db.refresh(db_movie)
     return db_movie
 
@@ -83,25 +93,48 @@ def create_movie(movie: Annotated[MovieSchema, Query()], db: Session = Depends(g
 def create_link(l: Annotated[LinksSchema, Query()], db: Session = Depends(get_db)):
     link = Links(movieId=l.movieId, imdbId=l.imdbId, tmdbId=l.tmdbId)
     db.add(link)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Link with movieId={l.movieId} already exists",
+        ) from exc
     db.refresh(link)
     return link
 
 
 @app.post("/ratings")
-def create_rating(rating: float, timestamp: int, db: Session = Depends(get_db)):
-    rating = Ratings(rating=rating, timestamp=timestamp)
+def create_rating(r: Annotated[RatingsSchema, Query()], db: Session = Depends(get_db)):
+    rating = Ratings(
+        userId=r.userId, movieId=r.movieId, rating=r.rating, timestamp=r.timestamp
+    )
     db.add(rating)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Rating for userId={r.userId}, movieId={r.movieId} already exists or movie does not exist",
+        ) from exc
     db.refresh(rating)
     return rating
 
 
 @app.post("/tags")
-def create_tag(timestamp: int, db: Session = Depends(get_db)):
-    tag = Tags(timestamp=timestamp)
+def create_tag(t: Annotated[TagsSchema, Query()], db: Session = Depends(get_db)):
+    tag = Tags(userId=t.userId, movieId=t.movieId, tag=t.tag, timestamp=t.timestamp)
     db.add(tag)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Tag '{t.tag}' for userId={t.userId}, movieId={t.movieId} already exists or movie does not exist",
+        ) from exc
     db.refresh(tag)
     return tag
 
@@ -110,7 +143,7 @@ def create_tag(timestamp: int, db: Session = Depends(get_db)):
 def get_movie(movie_id: int, db: Session = Depends(get_db)):
     movie = db.get(Movie, movie_id)
     if movie is None:
-        return {"error": "Movie not found"}
+        raise HTTPException(status_code=404, detail="Movie not found")
     return movie
 
 
@@ -118,85 +151,107 @@ def get_movie(movie_id: int, db: Session = Depends(get_db)):
 def get_link(movie_id: int, db: Session = Depends(get_db)):
     link = db.get(Links, movie_id)
     if link is None:
-        return {"error": "Link not found"}
+        raise HTTPException(status_code=404, detail="Link not found")
     return link
 
 
-@app.get("/ratings/{user_id}")
-def get_rating(user_id: int, db: Session = Depends(get_db)):
-    rating = db.get(Ratings, user_id)
+@app.get("/ratings/{user_id}/{movie_id}")
+def get_rating(user_id: int, movie_id: int, db: Session = Depends(get_db)):
+    rating = db.get(Ratings, (user_id, movie_id))
     if rating is None:
-        return {"error": "Rating not found"}
+        raise HTTPException(status_code=404, detail="Rating not found")
     return rating
 
 
-@app.get("/tags/{user_id}")
-def get_tag(user_id: int, db: Session = Depends(get_db)):
-    tag = db.get(Tags, user_id)
-    if tag is None:
-        return {"error": "Tag not found"}
-    return tag
+@app.get("/tags/{user_id}/{movie_id}/{tag}")
+def get_tag(user_id: int, movie_id: int, tag: str, db: Session = Depends(get_db)):
+    db_tag = db.get(Tags, (user_id, movie_id, tag))
+    if db_tag is None:
+        raise HTTPException(status_code=404, detail="Tag not found")
+    return db_tag
 
 
 @app.put("/movies/{movie_id}")
-def update_movie(movie_id: int, title: str, genres: str, db: Session = Depends(get_db)):
+def update_movie(
+    movie_id: int,
+    payload: Annotated[MovieSchema, Query()],
+    db: Session = Depends(get_db),
+):
     movie = db.get(Movie, movie_id)
     if movie is None:
-        return {"error": "Movie not found"}
-    new_movie = Movie(title=title, genres=genres)
-    for key, value in new_movie.__dict__.items():
-        setattr(movie, key, value)
+        raise HTTPException(status_code=404, detail="Movie not found")
+
+    movie.title = payload.title
+    movie.genres = payload.genres
+
     db.commit()
     db.refresh(movie)
     return movie
 
 
 @app.put("/links/{movie_id}")
-def update_link(movie_id: int, imdbId: str, tmdbId: str, db: Session = Depends(get_db)):
+def update_link(
+    movie_id: int,
+    payload: Annotated[LinksSchema, Query()],
+    db: Session = Depends(get_db),
+):
     link = db.get(Links, movie_id)
     if link is None:
-        return {"error": "Link not found"}
-    new_link = Links(imdbId=imdbId, tmdbId=tmdbId)
-    for key, value in new_link.__dict__.items():
-        setattr(link, key, value)
+        raise HTTPException(status_code=404, detail="Link not found")
+
+    link.imdbId = payload.imdbId
+    link.tmdbId = payload.tmdbId
+
     db.commit()
     db.refresh(link)
     return link
 
 
-@app.put("/ratings/{user_id}")
+@app.put("/ratings/{user_id}/{movie_id}")
 def update_rating(
-    user_id: int, rating: float, timestamp: int, db: Session = Depends(get_db)
+    user_id: int,
+    movie_id: int,
+    rating: float,
+    timestamp: int,
+    db: Session = Depends(get_db),
 ):
-    old_rating = db.get(Ratings, user_id)
+    old_rating = db.get(Ratings, (user_id, movie_id))
     if old_rating is None:
-        return {"error": "Rating not found"}
-    new_rating = Ratings(rating=rating, timestamp=timestamp)
-    for key, value in new_rating.__dict__.items():
-        setattr(old_rating, key, value)
+        raise HTTPException(status_code=404, detail="Rating not found")
+
+    old_rating.rating = rating
+    old_rating.timestamp = timestamp
+
     db.commit()
     db.refresh(old_rating)
     return old_rating
 
 
-@app.put("/tags/{user_id}")
-def update_tag(user_id: int, timestamp: int, db: Session = Depends(get_db)):
-    tag = db.get(Tags, user_id)
-    if tag is None:
-        return {"error": "Tag not found"}
-    new_tag = Tags(timestamp=timestamp)
-    for key, value in new_tag.__dict__.items():
-        setattr(tag, key, value)
+@app.put("/tags/{user_id}/{movie_id}")
+def update_tag(
+    user_id: int,
+    movie_id: int,
+    tag: str,
+    timestamp: int,
+    db: Session = Depends(get_db),
+):
+
+    db_tag = db.get(Tags, (user_id, movie_id, tag))
+    if db_tag is None:
+        raise HTTPException(status_code=404, detail="Tag not found")
+
+    db_tag.timestamp = timestamp
+
     db.commit()
-    db.refresh(tag)
-    return tag
+    db.refresh(db_tag)
+    return db_tag
 
 
 @app.delete("/movies/{movie_id}")
 def delete_movie(movie_id: int, db: Session = Depends(get_db)):
     movie = db.get(Movie, movie_id)
     if movie is None:
-        return {"error": "Movie not found"}
+        raise HTTPException(status_code=404, detail="Movie not found")
     db.delete(movie)
     db.commit()
     return {"message": "Movie deleted successfully"}
@@ -206,27 +261,27 @@ def delete_movie(movie_id: int, db: Session = Depends(get_db)):
 def delete_link(movie_id: int, db: Session = Depends(get_db)):
     link = db.get(Links, movie_id)
     if link is None:
-        return {"error": "Link not found"}
+        raise HTTPException(status_code=404, detail="Link not found")
     db.delete(link)
     db.commit()
     return {"message": "Link deleted successfully"}
 
 
-@app.delete("/ratings/{user_id}")
-def delete_rating(user_id: int, db: Session = Depends(get_db)):
-    rating = db.get(Ratings, user_id)
+@app.delete("/ratings/{user_id}/{movie_id}")
+def delete_rating(user_id: int, movie_id: int, db: Session = Depends(get_db)):
+    rating = db.get(Ratings, (user_id, movie_id))
     if rating is None:
-        return {"error": "Rating not found"}
+        raise HTTPException(status_code=404, detail="Rating not found")
     db.delete(rating)
     db.commit()
     return {"message": "Rating deleted successfully"}
 
 
-@app.delete("/tags/{user_id}")
-def delete_tag(user_id: int, db: Session = Depends(get_db)):
-    tag = db.get(Tags, user_id)
-    if tag is None:
-        return {"error": "Tag not found"}
-    db.delete(tag)
+@app.delete("/tags/{user_id}/{movie_id}/{tag}")
+def delete_tag(user_id: int, movie_id: int, tag: str, db: Session = Depends(get_db)):
+    db_tag = db.get(Tags, (user_id, movie_id, tag))
+    if db_tag is None:
+        raise HTTPException(status_code=404, detail="Tag not found")
+    db.delete(db_tag)
     db.commit()
     return {"message": "Tag deleted successfully"}
